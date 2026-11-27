@@ -1,0 +1,8 @@
+{
+  "name": "sacrate-bot",
+  "main": "worker.js",
+  "compatibility_date": "2024-11-01",
+  "kv_namespaces": [
+    { "binding": "SACRATE_KV", "id": "74e0662b47224594b245338c80a6ec91" }
+  ]
+}
