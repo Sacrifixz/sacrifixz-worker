@@ -403,10 +403,10 @@ export default {
         // Временно отключённые экшены: честный ответ вместо unknown_action,
         // чтобы фронтенд показывал понятное сообщение, а не «Ошибка генерации».
         case 'create_invoice':   return await handleInvoice(body, env);
+        case 'create_ton_payment': return await handleTonPayment(body, env);
+        case 'check_ton_payment':  return await handleCheckTon(body, env);
         case 'transcribe':
-        case 'create_ton_payment':
-        case 'check_ton_payment':
-          return json({ error: 'temporarily_disabled', detail: 'voice and TON coming soon' }, 503);
+          return json({ error: 'temporarily_disabled', detail: 'voice coming soon' }, 503);
         default:
           return json({ error: 'unknown_action', detail: String(action) }, 400);
       }
@@ -445,6 +445,67 @@ async function handleInvoice({ period, amount, userId }, env) {
   } catch (e) {
     console.error('[invoice] error:', e.message);
     return json({ error: 'invoice_failed', detail: e.message }, 500);
+  }
+}
+/* Комментарий к TON-переводу: ячейка = 32 нулевых бита + UTF-8 текст, base64 BOC */
+function tonComment(text) {
+  const data = new Uint8Array([0,0,0,0, ...new TextEncoder().encode(text)]);
+  const bits = data.length * 8;
+  const d2 = Math.ceil(bits/8)*2 + (bits%8 ? 1 : 0);
+  const cell = new Uint8Array([0, d2, ...data]);
+  if (bits % 8) cell[cell.length-1] |= 1 << (7 - bits%8);
+  const header = new Uint8Array([0xb5,0xee,0x9c,0x72, 0x41, 1, 1, 1, 0, cell.length]);
+  const body = new Uint8Array([...header, 0, ...cell]);
+  let crc = 0xFFFFFFFF;
+  for (const b of body) { crc ^= b; for (let i=0;i<8;i++) crc = (crc>>>1) ^ (0xEDB88320 & -(crc&1)); }
+  crc = (crc ^ 0xFFFFFFFF) >>> 0;
+  const out = new Uint8Array([...body, crc&255, (crc>>>8)&255, (crc>>>16)&255, (crc>>>24)&255]);
+  return btoa(String.fromCharCode(...out));
+}
+
+async function handleTonPayment({ period, amount, userId }, env) {
+  console.log(`[ton] create user=${userId} period=${period} amount=${amount}`);
+  try {
+    if (!env.TON_RECEIVER) return json({ error: 'missing_secret', detail: 'TON_RECEIVER not set' }, 500);
+    const prices = { week: '0.5', month: '1.5' };
+    if (prices[period] !== String(amount)) return json({ error: 'bad_amount', detail: 'week=0.5, month=1.5' }, 400);
+    const paymentId = crypto.randomUUID().slice(0, 8);
+    await storePut(env, 'tonpay:' + paymentId, JSON.stringify({
+      userId: String(userId), period, amount, comment: 'sacrate:' + paymentId, paid: false, ts: Date.now(),
+    }));
+    return json({ receiver: env.TON_RECEIVER, paymentId, payload: tonComment('sacrate:' + paymentId) });
+  } catch (e) {
+    console.error('[ton] error:', e.message);
+    return json({ error: 'ton_failed', detail: e.message }, 500);
+  }
+}
+
+async function handleCheckTon({ paymentId, userId }, env) {
+  try {
+    const raw = await storeGet(env, 'tonpay:' + paymentId);
+    if (!raw) return json({ paid: false });
+    const pay = JSON.parse(raw);
+    if (pay.paid) return json({ paid: true });
+    const res = await fetch(`https://toncenter.com/api/v2/getTransactions?address=${env.TON_RECEIVER}&limit=30&archival=true`);
+    const data = await res.json();
+    const expectedNano = Math.round(parseFloat(pay.amount) * 1e9);
+    const found = (data.result || []).some(tx => {
+      const m = tx.in_msg || {};
+      return Number(m.value) >= expectedNano && (m.message || '').includes(pay.comment);
+    });
+    if (found && pay.userId === String(userId)) {
+      pay.paid = true;
+      await storePut(env, 'tonpay:' + paymentId, JSON.stringify(pay));
+      const user = await getUser(env, userId);
+      user.plan = 'plus';
+      user.subscriptionEnd = new Date(Date.now() + (pay.period === 'week' ? 7 : 30) * 864e5).toISOString();
+      await saveUser(env, userId, user);
+      console.log(`[ton] Plus activated for ${userId} (${pay.period})`);
+    }
+    return json({ paid: !!found });
+  } catch (e) {
+    console.error('[ton] check error:', e.message);
+    return json({ paid: false, detail: e.message });
   }
 }
 function json(obj, status = 200) {
