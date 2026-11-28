@@ -370,6 +370,16 @@ export default {
     if (request.method === 'OPTIONS') return new Response(null, { headers: CORS });
 
     // GET = диагностика (чтобы можно было проверить воркер прямо из браузера)
+    if (request.method === 'GET' && new URL(request.url).pathname === '/setup') {
+      const r = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/setWebhook`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: 'https://sacrate-bot.chromedrops1.workers.dev/webhook',
+          allowed_updates: ['message', 'pre_checkout_query'],
+        }),
+      });
+      return json(await r.json());
+    }
     if (request.method === 'GET') {
       try { return await handleHealth(env); }
       catch (e) { return json({ ok: false, detail: e.message }, 500); }
@@ -392,11 +402,11 @@ export default {
         case 'health':         return await handleHealth(env);
         // Временно отключённые экшены: честный ответ вместо unknown_action,
         // чтобы фронтенд показывал понятное сообщение, а не «Ошибка генерации».
+        case 'create_invoice':   return await handleInvoice(body, env);
         case 'transcribe':
-        case 'create_invoice':
         case 'create_ton_payment':
         case 'check_ton_payment':
-          return json({ error: 'temporarily_disabled', detail: 'payments and voice are being re-enabled soon' }, 503);
+          return json({ error: 'temporarily_disabled', detail: 'voice and TON coming soon' }, 503);
         default:
           return json({ error: 'unknown_action', detail: String(action) }, 400);
       }
@@ -407,6 +417,36 @@ export default {
   },
 };
 
+async function handleInvoice({ period, amount, userId }, env) {
+  console.log(`[invoice] user=${userId} period=${period} amount=${amount}`);
+  try {
+    if (!env.BOT_TOKEN) return json({ error: 'missing_secret', detail: 'BOT_TOKEN not set' }, 500);
+    const prices = { week: 30, month: 100 };
+    if (!prices[period] || prices[period] !== Number(amount))
+      return json({ error: 'bad_amount', detail: 'week=30, month=100' }, 400);
+    const res = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/createInvoiceLink`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: `Sacrate Plus — ${period === 'week' ? '1 week' : '1 month'}`,
+        description: '6 reply variants, unlimited requests, voice mode, all tones.',
+        payload: `stars:${userId}:${period}`,
+        provider_token: '',
+        currency: 'XTR',
+        prices: [{ label: 'Plus', amount: prices[period] }],
+      }),
+    });
+    const data = await res.json();
+    if (!data.ok) {
+      console.error('[invoice] Telegram rejected:', JSON.stringify(data));
+      return json({ error: 'invoice_failed', detail: data.description || 'unknown' }, 502);
+    }
+    return json({ invoiceLink: data.result });
+  } catch (e) {
+    console.error('[invoice] error:', e.message);
+    return json({ error: 'invoice_failed', detail: e.message }, 500);
+  }
+}
 function json(obj, status = 200) {
   return new Response(JSON.stringify(obj), {
     status,
