@@ -1,7 +1,12 @@
 {
   "name": "sacrate-bot",
   "main": "worker.js",
-  "compatibility_date": "2024-11-01",
+  // Свежая дата: актуальные runtime-возможности (AbortController и т.д.)
+  "compatibility_date": "2025-09-01",
+  // Логи в Dashboard → Workers → sacrate-bot → Logs (и wrangler tail)
+  "observability": {
+    "enabled": true
+  },
   "kv_namespaces": [
     { "binding": "SACRATE_KV", "id": "74e0662b47224594b245338c80a6ec91" }
   ]
