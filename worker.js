@@ -398,6 +398,16 @@ export default {
       switch (action) {
         case 'generate':       return await handleGenerate(body, env);
         case 'chat':           return await handleChat(body, env);
+       case 'activate_plus': {
+          const days = Math.min(Math.max(parseInt(body.days) || 0, 1), 365);
+          const user = await getUser(env, userId);
+          const base = isPlus(user) ? new Date(user.subscriptionEnd).getTime() : Date.now();
+          user.plan = 'plus';
+          user.subscriptionEnd = new Date(base + days * 864e5).toISOString();
+          await saveUser(env, userId, user);
+          console.log(`[activate_plus] user=${userId} days=${days}`);
+          return json({ ok: true, subscriptionEnd: user.subscriptionEnd });
+        }
         case 'activate_trial': return await handleTrial(body, env);
         case 'health':         return await handleHealth(env);
         // Временно отключённые экшены: честный ответ вместо unknown_action,
